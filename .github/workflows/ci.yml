@@ -6,22 +6,25 @@ on:
   pull_request:
     branches: [main]
     # capture bot 的 PR 只动 site/**。GITHUB_TOKEN 打开的 pull_request
-    # 不会执行,paths 过滤后也不再创建这种 run。必选 check 必须是本 job
-    # 自己的 test(check suite 挂在被测 commit 上)。不要用 GITHUB_TOKEN
-    # POST /check-runs:GitHub 会把它挂到别的 suite,必选检查可以不认。
-    # Capture 用 `gh workflow run ci.yml --ref <capture-branch>`。
-    # 人工 PR 若只改 site/,同样对那个分支 dispatch,不要另传 head_sha。
+    # 不会执行,paths 过滤后也不再创建这种 run。workflow_dispatch 的 job
+    # check 不出现在 PR checks 里,分支保护也不认(PR #98 的 test job 已成功,
+    # mergeStateStatus 仍是 BLOCKED)。测试通过后由下面的步骤
+    # POST /check-runs,把 conclusion=success 的 test 写到 head_sha。
+    # 这次 run 必须落在别的 SHA 上(Capture 用 --ref main),否则 check-run
+    # 会并进 PR head 上那个不被评估的 workflow_dispatch suite。
+    # 人工 PR 若只改 site/:gh workflow run ci.yml --ref main -f head_sha=<sha>。
     paths-ignore:
       - "site/**"
   workflow_dispatch:
     inputs:
       head_sha:
-        description: "Optional commit SHA to check out. Must equal the workflow ref; capture passes its branch tip."
+        description: "Commit SHA to test and to receive the required test check. Capture dispatches with --ref main and this set to the PR head."
         required: false
         type: string
 
 permissions:
   contents: read
+  checks: write
 
 # workflow_dispatch 按 head_sha 区分;push=main,pull_request=refs/pull/N/merge
 concurrency:
@@ -33,10 +36,13 @@ jobs:
     # 与 capture 相同:ubuntu-latest 的 26.04 镜像上 --with-deps 会缺字体包。
     runs-on: ubuntu-24.04
     steps:
-      - name: Reject a test checkout that is not the workflow ref
-        if: github.event_name == 'workflow_dispatch' && inputs.head_sha != '' && inputs.head_sha != github.sha
+      # workflow_dispatch 的 job check 满足不了分支保护。check-run 必须从
+      # 另一个 SHA 的 workflow run 写到 head_sha;若两者相同,它会并进当前
+      # 这次 run 的 suite,PR 上仍然显示 Expected(见 PR #98)。
+      - name: Require head_sha to differ from the workflow ref
+        if: github.event_name == 'workflow_dispatch' && inputs.head_sha != '' && inputs.head_sha == github.sha
         run: |
-          echo "::error::head_sha (${{ inputs.head_sha }}) 与 workflow ref (${{ github.sha }}) 不一致。请 gh workflow run ci.yml --ref <branch>,这样 test check 才会落在被测 commit 上。"
+          echo "::error::head_sha (${{ inputs.head_sha }}) 与 workflow ref 相同。请 gh workflow run ci.yml --ref main -f head_sha=<被测 commit>,这样 POST /check-runs 才会单独落在 PR head 上。"
           exit 1
       - uses: actions/checkout@v4
         with:
@@ -66,6 +72,25 @@ jobs:
           node --check template/timeline.js
       - name: No leftover template placeholders in artifacts
         run: "! grep -rEl '__[A-Z_]+__' /tmp/site-smoke/"
+      - name: Post required check on capture PR head
+        # 只在前面的测试、构建和语法门都成功时跑。payload 与 #97 之前一致:
+        # name=test, head_sha, status=completed, conclusion=success, details_url。
+        if: github.event_name == 'workflow_dispatch' && inputs.head_sha != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ACTUAL=$(git rev-parse HEAD)
+          if [ "$ACTUAL" != "${{ inputs.head_sha }}" ]; then
+            echo "::error::检出的是 ${ACTUAL},不能把 test 标成成功写到 ${{ inputs.head_sha }}"
+            exit 1
+          fi
+          gh api --method POST repos/${{ github.repository }}/check-runs \
+            -f name=test \
+            -f head_sha="${{ inputs.head_sha }}" \
+            -f status=completed \
+            -f conclusion=success \
+            -F details_url=${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       - name: Summary
         if: always()
         run: echo "CI = tests + build smoke + JS gate + placeholder gate"
