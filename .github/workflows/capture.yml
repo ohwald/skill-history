@@ -55,11 +55,13 @@ jobs:
           git push --force origin "$BR"
           echo "branch=$BR" >> "$GITHUB_OUTPUT"
           echo "head_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      # main 有分支保护(require PR + check test)。GITHUB_TOKEN 打开的
-      # pull_request 不会跑 CI,所以对 capture 分支本身 dispatch CI,让
-      # job test 的 check 落在 PR head 上。不要 gh pr merge --auto:
-      # 2026-12-05 的 PR #96 在 test 已成功且 mergeStateStatus=CLEAN 时
-      # auto-merge 仍不合并,之后每天都在「已有未合并 capture PR」处失败。
+      # main 有分支保护(require PR + check test,app GitHub Actions)。
+      # GITHUB_TOKEN 打开的 pull_request 不会跑 CI。不要把 CI dispatch 到
+      # capture 分支:workflow_dispatch 的 job check 不进 PR rollup
+      # (PR #98 因此一直 BLOCKED)。对 main dispatch,并传入 head_sha;
+      # ci.yml 测试通过后 POST /check-runs,把 test 写到这个 SHA。
+      # 不要 gh pr merge --auto:PR #96 在 CLEAN 时 auto-merge 仍不合并。
+      # 直接 squash --match-head-commit,不用 --admin。
       - name: Open capture PR
         id: pr
         if: steps.commit.outputs.changed == 'true'
@@ -81,7 +83,7 @@ jobs:
             done <<< "$STALE"
             PR_URL=$(gh pr create --base main --head "$BR" \
               --title "capture: rebuild site $(date -u +%FT%TZ)" \
-              --body "Automated daily capture from [run ${{ github.run_id }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}). Squash-merged by the capture workflow after CI on this branch passes the required \`test\` check.")
+              --body "Automated daily capture from [run ${{ github.run_id }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}). Squash-merged by the capture workflow after CI posts the required \`test\` check on this commit.")
             PRNUM=$(printf '%s\n' "$PR_URL" | grep -oE '[0-9]+$' | tail -n 1 || true)
           fi
           if [ -z "$PRNUM" ]; then
@@ -91,14 +93,14 @@ jobs:
           echo "pr_number=$PRNUM" >> "$GITHUB_OUTPUT"
           URL=""
           for _ in $(seq 1 6); do
-            RAW=$(gh workflow run ci.yml --ref "$BR" -f head_sha="$HEAD_SHA" 2>&1 || true)
+            RAW=$(gh workflow run ci.yml --ref main -f head_sha="$HEAD_SHA" 2>&1 || true)
             printf '%s\n' "$RAW"
             URL=$(printf '%s\n' "$RAW" | grep -oE 'https://[^[:space:]]+/actions/runs/[0-9]+' | tail -n 1 || true)
             [ -n "$URL" ] && break
             sleep 5
           done
           if [ -z "$URL" ]; then
-            echo "::error::无法在 $BR 上 dispatch CI"
+            echo "::error::无法在 main 上 dispatch CI(head ${HEAD_SHA})"
             exit 1
           fi
           echo "ci_run_url=$URL" >> "$GITHUB_OUTPUT"
