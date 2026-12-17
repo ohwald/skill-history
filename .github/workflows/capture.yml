@@ -16,7 +16,9 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # ubuntu-latest 正在切到 26.04。2026-12-10 的 run 48599493527 在该镜像上
+    # `playwright install --with-deps` 因 fonts-unifont 等包不存在而失败。
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -53,10 +55,12 @@ jobs:
           git push --force origin "$BR"
           echo "branch=$BR" >> "$GITHUB_OUTPUT"
           echo "head_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      # main 有分支保护(require PR + check test),且 GITHUB_TOKEN 触发的
-      # 事件不会拉起 pull_request CI——因此由本工作流主动 dispatch CI,
-      # 对 PR head 真实跑测试套件并落 test check,再武装 auto-merge。
-      - name: Open PR and arm auto-merge
+      # main 有分支保护(require PR + check test)。GITHUB_TOKEN 打开的
+      # pull_request 不会跑 CI,所以对 capture 分支本身 dispatch CI,让
+      # job test 的 check 落在 PR head 上。不要 gh pr merge --auto:
+      # 2026-12-05 的 PR #96 在 test 已成功且 mergeStateStatus=CLEAN 时
+      # auto-merge 仍不合并,之后每天都在「已有未合并 capture PR」处失败。
+      - name: Open capture PR
         id: pr
         if: steps.commit.outputs.changed == 'true'
         env:
@@ -67,39 +71,99 @@ jobs:
           set -euo pipefail
           PRNUM=$(gh pr list --state open --head "$BR" --json number -q '.[0].number' || true)
           if [ -z "$PRNUM" ]; then
-            OPEN_OTHER=$(gh pr list --state open --json headRefName \
-              -q '[.[].headRefName | select(startswith("capture/"))] | length')
-            if [ "$OPEN_OTHER" -gt 0 ]; then
-              echo "::error::存在其他未合并的 capture PR,先处理再发布;本次终止"
-              exit 1
-            fi
+            STALE=$(gh pr list --state open --limit 50 --json number,headRefName \
+              --jq '.[] | select(.headRefName | startswith("capture/")) | [.number, .headRefName] | @tsv')
+            while IFS=$'\t' read -r N REF; do
+              [ -z "${N:-}" ] && continue
+              [ "$REF" = "$BR" ] && continue
+              gh pr comment "$N" --body "不合并,直接关闭。这个 capture PR 一直开着,挡住了之后的定时采集(run ${{ github.run_id }})。新的快照会开在 ${BR}。分支 ${REF} 仍保留。"
+              gh pr close "$N"
+            done <<< "$STALE"
             PR_URL=$(gh pr create --base main --head "$BR" \
               --title "capture: rebuild site $(date -u +%FT%TZ)" \
-              --body "Automated daily capture from [run ${{ github.run_id }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}). Merges automatically once required check \`test\` passes.")
-            PRNUM=${PR_URL##*/}
+              --body "Automated daily capture from [run ${{ github.run_id }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}). Squash-merged by the capture workflow after CI on this branch passes the required \`test\` check.")
+            PRNUM=$(printf '%s\n' "$PR_URL" | grep -oE '[0-9]+$' | tail -n 1 || true)
+          fi
+          if [ -z "$PRNUM" ]; then
+            echo "::error::未能打开 capture PR"
+            exit 1
           fi
           echo "pr_number=$PRNUM" >> "$GITHUB_OUTPUT"
-          gh workflow run ci.yml --ref main -f head_sha="$HEAD_SHA"
-          gh pr merge "$PRNUM" --auto --squash
-      # auto-merge 由 bot 的 GITHUB_TOKEN 完成,合并 push 同样不会拉起
-      # Pages(push 触发被抑制)——须等合并落地后主动 dispatch Pages。
-      - name: Wait for merge, then publish Pages
-        if: steps.commit.outputs.changed == 'true'
+          URL=""
+          for _ in $(seq 1 6); do
+            RAW=$(gh workflow run ci.yml --ref "$BR" -f head_sha="$HEAD_SHA" 2>&1 || true)
+            printf '%s\n' "$RAW"
+            URL=$(printf '%s\n' "$RAW" | grep -oE 'https://[^[:space:]]+/actions/runs/[0-9]+' | tail -n 1 || true)
+            [ -n "$URL" ] && break
+            sleep 5
+          done
+          if [ -z "$URL" ]; then
+            echo "::error::无法在 $BR 上 dispatch CI"
+            exit 1
+          fi
+          echo "ci_run_url=$URL" >> "$GITHUB_OUTPUT"
+          echo "$URL"
+      # 合并用的是 GITHUB_TOKEN,合并 push 不会拉起 Pages,须在合并落地后 dispatch。
+      - name: Merge after CI, then publish Pages
+        if: success() && steps.commit.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           BR: ${{ steps.push.outputs.branch }}
           PRNUM: ${{ steps.pr.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.push.outputs.head_sha }}
+          CI_RUN_URL: ${{ steps.pr.outputs.ci_run_url }}
         run: |
           set -euo pipefail
-          MERGED=""
-          for i in $(seq 1 90); do
-            STATE=$(gh pr view "$PRNUM" --json state -q .state 2>/dev/null || echo UNKNOWN)
-            [ "$STATE" = "MERGED" ] && { MERGED=1; break; }
-            [ "$STATE" = "CLOSED" ] && break
+          RUN_ID=${CI_RUN_URL##*/}
+          if ! [[ "$RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::无法解析 CI run id: ${CI_RUN_URL}"
+            exit 1
+          fi
+          # gh run watch 依赖 Checks API;GITHUB_TOKEN 用 Actions API 轮询更稳。
+          STATUS=""
+          CONCLUSION=""
+          for _ in $(seq 1 60); do
+            INFO=$(gh run view "$RUN_ID" --json status,conclusion --jq '[.status, (.conclusion // "")] | join(" ")')
+            STATUS=${INFO%% *}
+            CONCLUSION=${INFO#* }
+            [ "$STATUS" = "completed" ] && break
             sleep 30
           done
+          if [ "$CONCLUSION" != "success" ]; then
+            echo "::error::CI run ${RUN_ID} 结论为 ${CONCLUSION:-$STATUS},不合并 capture PR #${PRNUM}"
+            exit 1
+          fi
+          MERGED=""
+          for _ in $(seq 1 12); do
+            STATE=$(gh pr view "$PRNUM" --json state -q .state)
+            if [ "$STATE" = "MERGED" ]; then
+              MERGED=1
+              break
+            fi
+            if [ "$STATE" = "CLOSED" ]; then
+              echo "::error::capture PR #${PRNUM} 已关闭且未合并"
+              exit 1
+            fi
+            if gh pr merge "$PRNUM" --squash --match-head-commit "$HEAD_SHA"; then
+              MERGED=1
+              break
+            fi
+            gh pr merge "$PRNUM" --disable-auto || true
+            sleep 15
+          done
           if [ -z "$MERGED" ]; then
-            echo "::error::capture PR #${PRNUM} 未在 45 分钟内合并(多半是 dispatched CI 未过),Pages 未发布"
+            gh pr view "$PRNUM" --json state,mergeStateStatus || true
+            echo "::error::capture PR #${PRNUM} 的 CI 已通过,但 squash 合并失败。需要仓库管理员看分支保护或 Actions 合并权限;本工作流不会用 --admin 绕过。"
+            exit 1
+          fi
+          STATE=""
+          for _ in $(seq 1 10); do
+            STATE=$(gh pr view "$PRNUM" --json state -q .state)
+            [ "$STATE" = "MERGED" ] && break
+            sleep 3
+          done
+          if [ "$STATE" != "MERGED" ]; then
+            echo "::error::capture PR #${PRNUM} 合并命令已返回,但状态是 ${STATE},Pages 不发布"
             exit 1
           fi
           gh workflow run pages.yml --ref main

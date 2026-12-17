@@ -5,23 +5,23 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-    # capture bot 的 PR 只动 site/**,而 GITHUB_TOKEN 作者的 pull_request
-    # run 一律 action_required 永不执行,合并时被 GitHub 盖章 failure
-    # (每日红叉)。paths 过滤后此类 PR 不再创建 run;其 test check 由
-    # capture 显式 dispatch 的 CI 落在 PR head SHA 上。人工 PR 若只改
-    # site/ 不会拉起 CI,需手动 gh workflow run ci.yml -f head_sha=<sha>。
+    # capture bot 的 PR 只动 site/**。GITHUB_TOKEN 打开的 pull_request
+    # 不会执行,paths 过滤后也不再创建这种 run。必选 check 必须是本 job
+    # 自己的 test(check suite 挂在被测 commit 上)。不要用 GITHUB_TOKEN
+    # POST /check-runs:GitHub 会把它挂到别的 suite,必选检查可以不认。
+    # Capture 用 `gh workflow run ci.yml --ref <capture-branch>`。
+    # 人工 PR 若只改 site/,同样对那个分支 dispatch,不要另传 head_sha。
     paths-ignore:
       - "site/**"
   workflow_dispatch:
     inputs:
       head_sha:
-        description: "Commit SHA to test (capture bot dispatches this for its PR head)"
-        required: true
+        description: "Optional commit SHA to check out. Must equal the workflow ref; capture passes its branch tip."
+        required: false
         type: string
 
 permissions:
   contents: read
-  checks: write
 
 # workflow_dispatch 按 head_sha 区分;push=main,pull_request=refs/pull/N/merge
 concurrency:
@@ -30,8 +30,14 @@ concurrency:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # 与 capture 相同:ubuntu-latest 的 26.04 镜像上 --with-deps 会缺字体包。
+    runs-on: ubuntu-24.04
     steps:
+      - name: Reject a test checkout that is not the workflow ref
+        if: github.event_name == 'workflow_dispatch' && inputs.head_sha != '' && inputs.head_sha != github.sha
+        run: |
+          echo "::error::head_sha (${{ inputs.head_sha }}) 与 workflow ref (${{ github.sha }}) 不一致。请 gh workflow run ci.yml --ref <branch>,这样 test check 才会落在被测 commit 上。"
+          exit 1
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -60,20 +66,6 @@ jobs:
           node --check template/timeline.js
       - name: No leftover template placeholders in artifacts
         run: "! grep -rEl '__[A-Z_]+__' /tmp/site-smoke/"
-      - name: Post required check on capture PR head
-        # GITHUB_TOKEN 触发的事件不会拉起 pull_request CI,capture 改走
-        # workflow_dispatch;required check 按 app+context 匹配,须由本
-        # 工作流在 PR head SHA 上显式落 test check,auto-merge 才会合并。
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api --method POST repos/${{ github.repository }}/check-runs \
-            -f name=test \
-            -f head_sha="${{ inputs.head_sha }}" \
-            -f status=completed \
-            -f conclusion=success \
-            -F details_url=${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       - name: Summary
         if: always()
         run: echo "CI = tests + build smoke + JS gate + placeholder gate"
