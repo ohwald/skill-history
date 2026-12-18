@@ -24,7 +24,7 @@
 
 Skill History 就是这个生态的一扇只读窗口:
 
-- **任意两个 skill 并排深读**——真 diff 编辑器 + 贯穿双列的结构目录,不是两根滚动条。已收录 24 个源、1,170+ 个 skill,从 [anthropics/skills](https://github.com/anthropics/skills) 到社区合集。
+- **任意两个 skill 并排深读**——真 diff 编辑器 + 贯穿双列的结构目录,不是两根滚动条。已收录 24 个源、1,244+ 个 skill,从 [anthropics/skills](https://github.com/anthropics/skills) 到社区合集。
 - **重放一个 skill 的历史**——每个 skill 都是一条 commit 时间轴(带上游 tag 标注);拖动双滑块取任意两点,看清版本之间到底改了什么。
 - **采纳前先审视**——每个 skill 的上下文成本(tokens)、行数、安装量、star、分类、许可,以及「也见于」镜像列表。
 - **看生态怎么动**——所有源每天重新采集生成新快照,站点追踪的是生态,不是一次性导出。
