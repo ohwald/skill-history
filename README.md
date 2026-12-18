@@ -5,7 +5,7 @@
 **The wayback machine for Agent Skills.**
 
 [![Live site](https://img.shields.io/badge/live_site-ohwald.github.io%2Fskill--history-7aa2f7)](https://ohwald.github.io/skill-history/)
-[![Skills tracked](https://img.shields.io/badge/skills-1%2C170%2B_%C2%B7_24_sources-bb9af7)](https://ohwald.github.io/skill-history/)
+[![Skills tracked](https://img.shields.io/badge/skills-1%2C244%2B_%C2%B7_24_sources-bb9af7)](https://ohwald.github.io/skill-history/)
 [![Freshness](https://img.shields.io/badge/snapshot-rebuilt_daily-9ece6a)](https://ohwald.github.io/skill-history/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-565f89)](LICENSE)
 ![Python](https://img.shields.io/badge/python-3.11%2B-565f89)
@@ -24,7 +24,7 @@
 
 Skill History is a read-only window into that ecosystem:
 
-- **Read any two skills side by side** — a real diff editor with shared structure TOC, not two scrollbars. 1,170+ skills indexed across 24 sources, from [anthropics/skills](https://github.com/anthropics/skills) to community collections.
+- **Read any two skills side by side** — a real diff editor with shared structure TOC, not two scrollbars. 1,244+ skills indexed across 24 sources, from [anthropics/skills](https://github.com/anthropics/skills) to community collections.
 - **Replay a skill's history** — every skill is a commit timeline with upstream tag markers; drag the dual handles to any two points and see exactly what changed between versions.
 - **Judge a skill before you adopt it** — per-skill context cost (tokens), line counts, install counts, stars, category, license, and an "also seen in" list of mirrors.
 - **Watch the ecosystem move** — all sources are re-captured into a fresh public snapshot every day, so the site tracks the ecosystem, not a one-off export.
